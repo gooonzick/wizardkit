@@ -15,5 +15,19 @@
     "@wizardkit/svelte": "1.13.2",
     "@wizardkit/vue": "1.13.2"
   },
-  "changesets": []
+  "changesets": [
+    "coherent-validation-and-submission",
+    "destroy-cancel-and-superseded-operations",
+    "entry-gate-and-plain-data",
+    "entry-rollback-and-idle-teardown",
+    "guards-progress-and-step-statuses",
+    "listeners-observers-and-provisional-moves",
+    "navigation-outcome-and-availability",
+    "navigation-resolves-boolean",
+    "plugin-lives-and-ordered-data-changes",
+    "refused-restore-and-entry-boundaries",
+    "restore-and-persistence",
+    "session-boundaries-patch-and-completion",
+    "validators-readiness-and-types"
+  ]
 }

@@ -1,7 +1,7 @@
 {
 	"name": "@wizardkit/example-scenarios",
 	"private": true,
-	"version": "0.0.0",
+	"version": "0.0.1-next.0",
 	"type": "module",
 	"description": "Framework-free catalog of wizard scenarios: definitions, field specs and walkthroughs shared by the example apps and their tests.",
 	"sideEffects": false,
