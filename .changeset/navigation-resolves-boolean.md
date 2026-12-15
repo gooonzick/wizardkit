@@ -18,6 +18,6 @@ In 1.x these methods returned `Promise<void>` and rejected, so `onClick={() => n
 - To show a failure message, use the `onError` option. It receives every error, including `WizardValidationError` for invalid steps, which you will usually ignore there because `validationErrors` already holds the messages.
 - When no `onError` is registered, errors other than refusals are now logged with `console.error`. This includes errors thrown inside your own callbacks, which were silent before.
 
-`WizardMachine` in `@wizardkit/core` is unchanged and still throws.
+`WizardMachine` in `@wizardkit/core` still throws: `machine.goNext()` rejects with `WizardValidationError` or `WizardNavigationError`. What its navigation methods resolve did change in 2.0, see the `NavigationOutcome` entry of this release.
 
 See [Migrating to 2.0](https://wizardkit.dev/guide/migrating-to-v2).
