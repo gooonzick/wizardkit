@@ -14,6 +14,7 @@ It combines build/test commands, code style guidelines, and architectural rules.
 - `packages/state`: Framework-agnostic `WizardStateManager` used by the bindings
 - `packages/docs`: VitePress documentation site
 - `examples/`: Example applications
+- `examples/scenarios`: Catalog of wizard scenarios shared by the example apps and their tests
 
 **Package Manager:** `pnpm` (managed via Turbo)
 
@@ -64,8 +65,9 @@ To run a single test file, use `vitest` directly or filter via pnpm:
 
 **WizardMachine (`packages/core/src/machine/wizard-machine.ts`):**
 - **Single Source of Truth:** All state changes (navigation, validation, updates) MUST go through this class.
-- **Private Access:** React hooks access private methods via bracket notation (e.g., `machine["resolveNextStep"]()`).
-  - **Rule:** Do not rename these private methods without updating `packages/react/src/use-wizard.tsx`.
+- **Public API only:** The bindings and `packages/state` use the machine through its public methods and getters.
+  - **Rule:** Do not reach private members with bracket notation (`machine["method"]()`). If a binding needs something the machine keeps private, add it to the public API.
+- **Wiring:** `createMachineAndManager()` in `packages/state/src/wiring.ts` builds the machine and the `WizardStateManager` for every binding and forwards the events to the user's callbacks.
 
 **Transitions:**
 1. **Static:** `{ type: 'static', to: 'stepId' }`
@@ -93,9 +95,7 @@ To run a single test file, use `vitest` directly or filter via pnpm:
 - **Integration:** React tests use `jsdom` and `@testing-library/react`.
 - **Core:** Core tests run in Node environment.
 
-## 5. Copilot/Cursor Rules (Imported)
-
-*From `.github/copilot-instructions.md`*
+## 5. Further Rules
 
 ### Core Concepts
 - **Type Constraint:** All wizard data **must** extend `Record<string, unknown>`.
@@ -104,15 +104,16 @@ To run a single test file, use `vitest` directly or filter via pnpm:
 ### Adding Features
 1. **New Events:**
    - Add to `WizardEvents<T>` in `wizard-machine.ts`
-   - Wire through `useWizard` in `use-wizard.tsx`
+   - Add the callback to `WizardCallbacks<T>` and forward it in `packages/state/src/wiring.ts`
+   - Accept it in every binding (React: `useWizard` in `use-wizard.tsx` and `WizardProvider`)
 2. **New Transition Types:**
-   - Update `StepTransition<T>` union
+   - Update `StepTransition<T>` union in `packages/core/src/types/transitions.ts`
    - Update `resolveTransition()` logic
 
 ### Key Files
 - `packages/core/src/index.ts`: Core public API.
 - `packages/react/src/wizard-provider.tsx`: Context for granular hooks.
-- `packages/core/src/examples/`: Reference patterns.
+- `examples/scenarios/src/scenarios/`: Reference patterns.
 
 ## 6. Workflow Checklist for Agents
 
@@ -123,4 +124,4 @@ To run a single test file, use `vitest` directly or filter via pnpm:
     - Run relevant tests: `npx vitest run <test-file>`
     - Run type check: `pnpm typecheck`
     - Run lint fix: `pnpm lint:fix`
-5.  **Refine:** Ensure no private method renames broke React hooks.
+5.  **Refine:** Ensure a change to the machine's public API is carried through `packages/state` and every binding.
