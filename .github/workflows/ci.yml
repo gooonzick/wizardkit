@@ -82,6 +82,9 @@ jobs:
       - name: Build packages
         run: pnpm build
 
+      - name: Check published declarations
+        run: pnpm check:declarations
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

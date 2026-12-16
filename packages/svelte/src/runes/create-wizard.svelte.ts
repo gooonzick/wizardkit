@@ -11,7 +11,7 @@ import {
 	toError,
 } from "@wizardkit/state";
 import { onDestroy } from "svelte";
-import type { CreateWizardOptions, Wizard, WizardField } from "./types";
+import type { CreateWizardOptions, Wizard, WizardField } from "./types.js";
 
 /**
  * Creates a rune-native wizard.

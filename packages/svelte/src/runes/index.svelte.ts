@@ -2,8 +2,8 @@ export {
 	getWizardContext,
 	hasWizardContext,
 	setWizardContext,
-} from "./context.svelte";
-export { createWizard } from "./create-wizard.svelte";
+} from "./context.svelte.js";
+export { createWizard } from "./create-wizard.svelte.js";
 export type {
 	CreateWizardOptions,
 	Wizard,
@@ -13,4 +13,4 @@ export type {
 	WizardStoreNavigation,
 	WizardStoreState,
 	WizardStoreValidation,
-} from "./types";
+} from "./types.js";

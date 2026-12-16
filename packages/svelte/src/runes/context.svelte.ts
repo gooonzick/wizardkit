@@ -1,6 +1,6 @@
 import type { WizardData } from "@wizardkit/core";
 import { getContext, hasContext, setContext } from "svelte";
-import type { Wizard } from "./types";
+import type { Wizard } from "./types.js";
 
 // A distinct symbol from the store layer's key, so mixing the two layers in one
 // component tree cannot cross-contaminate.

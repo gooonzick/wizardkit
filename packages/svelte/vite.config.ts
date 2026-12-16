@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import dts from "vite-plugin-dts";
+import { withRelativeExtensions } from "../../scripts/dts-extensions.mjs";
 
 export default defineConfig({
 	// NOTE: the `svelte()` plugin is deliberately NOT used here. The main entry is
@@ -10,6 +11,7 @@ export default defineConfig({
 			include: ["src"],
 			exclude: ["tests", "src/runes"],
 			tsconfigPath: "./tsconfig.build.json",
+			beforeWriteFile: withRelativeExtensions(import.meta.dirname),
 		}),
 	],
 	build: {
