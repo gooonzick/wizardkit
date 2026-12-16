@@ -178,3 +178,54 @@ describe("leaving the first step while it is being entered (FINDING-63)", () => 
 		expect(machine.snapshot.isEntering).toBe(false);
 	});
 });
+
+// Coming back to the first step is an arrival like any other, also with
+// `skipLifecycle` and while the first load is still in flight: from then on
+// the step is left like every lazy step (its chunk is awaited, its `onLeave`
+// runs), whether the chunk arrived before the next move or not.
+describe("a lazy first step that was left and come back to with skipLifecycle", () => {
+	for (const when of ["before", "after"] as const) {
+		it(`is left with its onLeave when its chunk arrives ${when} the next move starts`, async () => {
+			const calls: string[] = [];
+			let arrive = () => {};
+			const chunk = new Promise<void>((resolve) => {
+				arrive = resolve;
+			});
+			const machine = new WizardMachine<Data>(
+				{
+					id: "come-back",
+					initialStepId: "a",
+					steps: {
+						a: {
+							id: "a",
+							load: async () => {
+								await chunk;
+								return {
+									onEnter: () => void calls.push("onEnter:a"),
+									onLeave: () => void calls.push("onLeave:a"),
+								};
+							},
+						},
+						b: { id: "b", onEnter: () => void calls.push("onEnter:b") },
+					},
+				},
+				{},
+				{ name: "" },
+			);
+			const jump = { skipValidation: true, skipLifecycle: true };
+			await machine.goTo("b", jump);
+			await machine.goTo("a", jump);
+
+			if (when === "before") {
+				arrive();
+				await tick();
+			}
+			const move = machine.goTo("b", { skipValidation: true });
+			await tick();
+			arrive();
+
+			expect(await move).toBe("done");
+			expect(calls).toEqual(["onLeave:a", "onEnter:b"]);
+		});
+	}
+});
