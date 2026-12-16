@@ -1,5 +1,26 @@
 # @wizardkit/react-example
 
+## 0.0.23-next.0
+
+### Patch Changes
+
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [3890741]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+  - @wizardkit/core@2.0.0-next.0
+  - @wizardkit/react@2.0.0-next.0
+  - @wizardkit/example-scenarios@0.0.1-next.0
+
 ## 0.0.22
 
 ### Patch Changes

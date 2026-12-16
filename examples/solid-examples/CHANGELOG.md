@@ -1,5 +1,26 @@
 # @wizardkit/solid-example
 
+## 0.0.9-next.0
+
+### Patch Changes
+
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [3890741]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+- Updated dependencies [1dd118b]
+  - @wizardkit/core@2.0.0-next.0
+  - @wizardkit/solid@2.0.0-next.0
+  - @wizardkit/example-scenarios@0.0.1-next.0
+
 ## 0.0.8
 
 ### Patch Changes
