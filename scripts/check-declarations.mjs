@@ -1,7 +1,9 @@
 // Fails when a published declaration file has a relative import without an
-// extension (see dts-extensions.mjs for why that matters). Run after a build:
-// a later `tsc --build` writes declarations into the same `dist` and would
-// put the extensionless specifiers of the source back.
+// extension (see dts-extensions.mjs for why that matters). Run after a build
+// and again before a publish. Only the build of a package writes into its
+// `dist`: `tsc --build` emits into `.tsbuild/build` (tsconfig.build.json). A
+// project that emitted into `dist` again would put the extensionless
+// specifiers of the source back, which is what this catches.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";

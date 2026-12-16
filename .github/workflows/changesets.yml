@@ -54,7 +54,7 @@ jobs:
         run: pnpm test
 
       # Last before a publish: nothing after the build may have rewritten the
-      # declarations in dist (a `tsc --build` does).
+      # declarations in dist (a `tsc --build` that emits there would).
       - name: Check published declarations
         run: pnpm check:declarations
 
