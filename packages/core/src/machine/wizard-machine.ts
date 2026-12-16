@@ -372,8 +372,8 @@ function isPromiseLike<V>(value: V | Promise<V>): value is Promise<V> {
  * - the **session** is `WizardMachine.generation`. `reset()`, `cancel()`,
  *   `restore()` and `destroy()` end the session by bumping it. An operation
  *   remembers the session it started in; once that is over the operation is
- *   *superseded* (`isSuperseded(op)`): after every `await` it checks and
- *   stops, writing nothing, firing nothing, reporting nothing;
+ *   *superseded* (`isSuperseded(op)`): it stops at its next checkpoint,
+ *   writing nothing, firing nothing, reporting nothing;
  * - the **lock** is `WizardMachine.activeOperation`, a reference to the one
  *   operation that owns the wizard (`isBusy`). Whoever ends the session also
  *   drops the lock, so the new session is free at once, and an operation
@@ -408,8 +408,11 @@ function isPromiseLike<V>(value: V | Promise<V>): value is Promise<V> {
  * part of a hook can reset, restore, cancel or destroy the wizard, or write
  * its data, before it returns, and the machine then resumes on the very next
  * line. So each call of an event, a hook, a plugin or a guard is followed by
- * `droppedAs(op)` (before the commit) or `isSuperseded(op)` (after it) before
- * anything is written, announced to the next recipient or asked.
+ * `checkpoint(op)` before anything is written, announced to the next
+ * recipient or asked: it throws when the operation is dropped, and
+ * `runOperation` turns that into the outcome. Once the move or the completion
+ * has been announced the operation is `"done"` whatever happens, and what is
+ * left of it asks `isSuperseded(op)` instead.
  */
 interface Operation {
 	readonly kind: "navigation" | "submit" | "cancel";
@@ -433,6 +436,12 @@ interface Operation {
 	 */
 	refusal?: WizardValidationError;
 }
+
+/**
+ * What `checkpoint()` throws to end a dropped operation. Only `runOperation`
+ * catches it; it never reaches a caller or a report.
+ */
+const OPERATION_DROPPED: unique symbol = Symbol("operation dropped");
 
 /** The record one operation keeps of its validation. */
 interface OperationValidation {
@@ -2012,39 +2021,31 @@ export class WizardMachine<T extends WizardData> {
 	 * What an operation does with the verdict of its own validation, right
 	 * after `await this.runValidation(op)`:
 	 *
-	 * - an outcome: the operation is over (superseded, or outdated because the
-	 *   data changed while the validator worked) and returns it;
-	 * - `undefined`: the step is valid, go on;
-	 * - throws `WizardValidationError`: the step is invalid. It is marked
+	 * - the operation is over when it was dropped meanwhile (superseded, or
+	 *   outdated because the data changed while the validator worked);
+	 * - the step is valid: it goes on;
+	 * - the step is invalid: throws `WizardValidationError`. The step is marked
 	 *   `"error"`, the mark is announced, and the refusal is reported once
 	 *   (not again when the validator's own exception was reported).
 	 */
-	private settleValidation(
-		op: Operation,
-		result: ValidationResult,
-	): OperationOutcome | undefined {
-		const dropped = this.droppedAs(op);
-		if (dropped) {
-			return dropped;
-		}
+	private settleValidation(op: Operation, result: ValidationResult): void {
+		this.checkpoint(op);
 		if (result.valid) {
-			return undefined;
+			return;
 		}
 		this.setStepStatusInternal(this.state.currentStepId, "error");
 		// FIX F1: setStepStatusInternal does not emit, and no navigateToStep
 		// follows a refusal: the "error" status is announced here.
 		this.notifyStateChange();
+		const err = new WizardValidationError(result.errors || {});
+		// The operation's own decision: whatever the announcement above or the
+		// report below leads to (a listener that writes the data),
+		// `runOperation` rethrows it as it is and does not report it a second
+		// time. No checkpoint here: a write does not void a refusal.
+		op.refusal = err;
 		// The listener that was shown the mark may have ended the session: the
 		// refusal is then reported to nobody.
-		if (this.isSuperseded(op)) {
-			return "superseded";
-		}
-		const err = new WizardValidationError(result.errors || {});
-		// The operation's own decision: whatever the report below leads to
-		// (a listener that writes the data), `runOperation` rethrows it as it
-		// is and does not report it a second time.
-		op.refusal = err;
-		if (!op.validation?.reported) {
+		if (!op.validation?.reported && !this.isSuperseded(op)) {
 			this.handleError(err, "validation");
 		}
 		throw err;
@@ -2541,19 +2542,14 @@ export class WizardMachine<T extends WizardData> {
 		);
 		if (isPromiseLike(prep)) {
 			const prepared = await prep;
-			if (prepared.status === "stale") {
-				return "superseded";
-			}
+			this.checkpoint(op);
 			if (prepared.status === "failed") {
 				throw prepared.error;
 			}
 		}
 
-		// Superseded or outdated → stop; invalid → marked and refused.
-		const stopped = this.settleValidation(op, await this.runValidation(op));
-		if (stopped) {
-			return stopped;
-		}
+		// Dropped → stop; invalid → marked and refused.
+		this.settleValidation(op, await this.runValidation(op));
 
 		// WIZ-013: re-read after the load so a lazy step's loaded onSubmit runs.
 		const step = this.currentStep;
@@ -2563,17 +2559,11 @@ export class WizardMachine<T extends WizardData> {
 			);
 			// Dropped → stop; otherwise the patch it returned is applied and
 			// announced.
-			const stopped = this.settleSubmit(op, step.id, returned);
-			if (stopped) {
-				return stopped;
-			}
+			this.settleSubmit(op, step.id, returned);
 		}
 
 		const nextStepId = await this.resolveNextStep(() => this.isDropped(op));
-		const dropped = this.droppedAs(op);
-		if (dropped) {
-			return dropped;
-		}
+		this.checkpoint(op);
 		if (!nextStepId) {
 			return this.complete(op);
 		}
@@ -2616,9 +2606,7 @@ export class WizardMachine<T extends WizardData> {
 				const target = await this.resolveHistoryPreviousTarget(() =>
 					this.isSuperseded(op),
 				);
-				if (this.isSuperseded(op)) {
-					return "superseded";
-				}
+				this.checkpoint(op);
 				if (!target) {
 					throw new WizardNavigationError(
 						"No previous step available",
@@ -2649,9 +2637,7 @@ export class WizardMachine<T extends WizardData> {
 			const previousStepId = await this.resolvePreviousStep(() =>
 				this.isSuperseded(op),
 			);
-			if (this.isSuperseded(op)) {
-				return "superseded";
-			}
+			this.checkpoint(op);
 			if (!previousStepId) {
 				throw new WizardNavigationError("No previous step available");
 			}
@@ -2701,9 +2687,7 @@ export class WizardMachine<T extends WizardData> {
 				this.state.data,
 				this.context,
 			);
-			if (this.isSuperseded(op)) {
-				return "superseded";
-			}
+			this.checkpoint(op);
 
 			if (!isEnabled) {
 				throw new WizardNavigationError(
@@ -2779,18 +2763,13 @@ export class WizardMachine<T extends WizardData> {
 				);
 				if (isPromiseLike(prep)) {
 					const prepared = await prep;
-					if (prepared.status === "stale") {
-						return "superseded";
-					}
+					this.checkpoint(op);
 					if (prepared.status === "failed") {
 						throw prepared.error;
 					}
 				}
-				// Superseded or outdated → stop; invalid → marked and refused.
-				const stopped = this.settleValidation(op, await this.runValidation(op));
-				if (stopped) {
-					return stopped;
-				}
+				// Dropped → stop; invalid → marked and refused.
+				this.settleValidation(op, await this.runValidation(op));
 			}
 
 			if (!skipGuards) {
@@ -2799,10 +2778,7 @@ export class WizardMachine<T extends WizardData> {
 					this.state.data,
 					this.context,
 				);
-				const dropped = this.droppedAs(op);
-				if (dropped) {
-					return dropped;
-				}
+				this.checkpoint(op);
 
 				if (!isEnabled) {
 					throw new WizardNavigationError(
@@ -3001,11 +2977,11 @@ export class WizardMachine<T extends WizardData> {
 	 * The method has two halves, divided by **the commit** (`op.committed =
 	 * "move"`, in one synchronous block with the history, the statuses of the
 	 * two steps, the current step and the visited list; no user code runs
-	 * inside it). Before it, every call into user code (a load, the plugins,
-	 * `onLeave`, the `onStepLeave` event) is followed by `droppedAs(op)`;
-	 * after it (`onEnter`, the `onStepEnter` event, the guards, the state
-	 * change and each plugin's `afterTransition`) by `isSuperseded(op)`. See
-	 * `Operation`.
+	 * inside it). On both sides every call into user code is followed by
+	 * `checkpoint(op)`, which after the commit stops only for the end of the
+	 * session; the state change announces the move, and the plugins'
+	 * `afterTransition` and the reports after it only ask `isSuperseded(op)`.
+	 * See `Operation`.
 	 *
 	 * If the target's `onEnter` throws, the move is **taken back**
 	 * (`rollBackMove`, announced by one `onStateChange`) as
@@ -3038,10 +3014,7 @@ export class WizardMachine<T extends WizardData> {
 		} = options ?? {};
 		// Whatever the caller awaited last: a superseded or outdated operation
 		// starts no load, asks no plugin and leaves no step.
-		const droppedOnEntry = this.droppedAs(op);
-		if (droppedOnEntry) {
-			return droppedOnEntry;
-		}
+		this.checkpoint(op);
 		// WIZ-013: load the target (for onEnter) and the current step (for its
 		// optional onLeave) BEFORE beforeTransition / onLeave / any state write.
 		// Only a TARGET failure blocks (the machine stays exactly where it was);
@@ -3061,16 +3034,11 @@ export class WizardMachine<T extends WizardData> {
 			);
 			if (isPromiseLike(prep)) {
 				const prepared = await prep;
-				if (prepared.status === "stale") {
-					return this.droppedAs(op) ?? "superseded";
-				}
+				// Also when nothing is "stale": the report of an optional load
+				// that failed is user code.
+				this.checkpoint(op);
 				if (prepared.status === "failed") {
 					throw prepared.error;
-				}
-				// The report of an optional load that failed is user code.
-				const dropped = this.droppedAs(op);
-				if (dropped) {
-					return dropped;
 				}
 			}
 		}
@@ -3095,10 +3063,7 @@ export class WizardMachine<T extends WizardData> {
 		// Checked BEFORE the veto (the precedence, see `NavigationOutcome`):
 		// what a plugin said about data that is gone, or to a session that is
 		// over, does not count, also when it said no.
-		const droppedAfterPlugins = this.droppedAs(op);
-		if (droppedAfterPlugins) {
-			return droppedAfterPlugins;
-		}
+		this.checkpoint(op);
 		if (!proceed) {
 			// Veto: silent cancel. No leave/enter, no state write, no afterTransition.
 			return "vetoed";
@@ -3120,18 +3085,12 @@ export class WizardMachine<T extends WizardData> {
 						this.isDropped(op),
 					);
 				}
-				const dropped = this.droppedAs(op);
-				if (dropped) {
-					return dropped;
-				}
+				this.checkpoint(op);
 				// An observer: a throw is reported, and the step is left all
 				// the same. The last call into user code before the commit.
-				const droppedByListener = this.observeFor(op, () =>
+				this.observeFor(op, () =>
 					this.events.onStepLeave?.(fromStepId, this.state.data),
 				);
-				if (droppedByListener) {
-					return droppedByListener;
-				}
 			}
 		}
 
@@ -3238,9 +3197,7 @@ export class WizardMachine<T extends WizardData> {
 					this.endProvisionalMove(provisional);
 				}
 			}
-			if (this.isSuperseded(op)) {
-				return "superseded";
-			}
+			this.checkpoint(op);
 			// An observer: a throw does not take the entry back. It is
 			// reported once the move has been announced and the plugins'
 			// afterTransition has run (like a failing guard below), so that a
@@ -3248,9 +3205,7 @@ export class WizardMachine<T extends WizardData> {
 			enterFailure = this.callObserver(() =>
 				this.events.onStepEnter?.(stepId, this.state.data),
 			);
-			if (this.isSuperseded(op)) {
-				return "superseded";
-			}
+			this.checkpoint(op);
 		}
 
 		// Recompute "skipped" for function `enabled` guards against the data the
@@ -3261,9 +3216,7 @@ export class WizardMachine<T extends WizardData> {
 			guardRefresh = await this.refreshGuardStatuses(() =>
 				this.isSuperseded(op),
 			);
-			if (this.isSuperseded(op)) {
-				return "superseded";
-			}
+			this.checkpoint(op);
 		}
 
 		this.notifyStateChange();
@@ -3807,10 +3760,7 @@ export class WizardMachine<T extends WizardData> {
 		let guardAnswers: GuardAnswers | undefined;
 		if (this.hasFunctionGuards) {
 			guardAnswers = await this.askGuards(() => this.isDropped(op));
-			const dropped = this.droppedAs(op);
-			if (dropped) {
-				return dropped;
-			}
+			this.checkpoint(op);
 		}
 
 		// The boundary: what this operation validated is what is completed.
@@ -3820,9 +3770,7 @@ export class WizardMachine<T extends WizardData> {
 			await this.definition.onComplete(payload, this.context);
 		}
 		// Only the end of the session takes the completion back now.
-		if (this.isSuperseded(op)) {
-			return "superseded";
-		}
+		this.checkpoint(op);
 
 		let stepStatuses = this.state.stepStatuses;
 		let guardFailure: { error: unknown } | undefined;
@@ -3932,8 +3880,8 @@ export class WizardMachine<T extends WizardData> {
 	 * - `"outdated"`: it validated, and the data has changed since its
 	 *   validator was called.
 	 *
-	 * The operation returns the answer as its outcome. The order of the two
-	 * checks is the precedence of the outcomes: superseded first.
+	 * The answer is the outcome of the operation (`runOperation`). The order
+	 * of the two checks is the precedence of the outcomes: superseded first.
 	 *
 	 * `"outdated"` exists only up to the commit (`op.committed`): after it
 	 * this is `isSuperseded(op)`. An operation that validates nothing
@@ -3954,6 +3902,27 @@ export class WizardMachine<T extends WizardData> {
 		return undefined;
 	}
 
+	/** `droppedAs(op)` as a yes or no, for the code that only has to stop. */
+	private isDropped(op: Operation): boolean {
+		return this.droppedAs(op) !== undefined;
+	}
+
+	/**
+	 * Ends the operation here when it is dropped (`droppedAs(op)`), by a throw
+	 * that `runOperation` resolves as the outcome. Made after every call into
+	 * user code (see `Operation`), up to the announcement of the move or the
+	 * completion. Only for an operation that `runOperation` runs.
+	 *
+	 * What dropped the operation cannot be undone (`generation` and
+	 * `dataRevision` only grow), so `runOperation` finds the same answer, or
+	 * `"superseded"` if the session ended on top of it.
+	 */
+	private checkpoint(op: Operation): void {
+		if (this.isDropped(op)) {
+			throw OPERATION_DROPPED;
+		}
+	}
+
 	/**
 	 * What an operation does when the `onSubmit` of its step has answered
 	 * (`returned` is what the hook resolved):
@@ -3964,30 +3933,16 @@ export class WizardMachine<T extends WizardData> {
 	 *    (`applyOperationPatch`);
 	 * 3. the `onSubmit` event is fired, with the data as it is then;
 	 * 4. each of the two is user code: the operation looks again after it.
-	 *
-	 * Returns the outcome when the operation is over, `undefined` to go on.
 	 */
-	private settleSubmit(
-		op: Operation,
-		stepId: StepId,
-		returned: unknown,
-	): OperationOutcome | undefined {
-		const dropped = this.droppedAs(op);
-		if (dropped) {
-			return dropped;
-		}
+	private settleSubmit(op: Operation, stepId: StepId, returned: unknown): void {
+		this.checkpoint(op);
 		const patch = asDataPatch<T>(returned);
 		if (patch) {
 			this.applyOperationPatch(op, patch);
-			const droppedByPatch = this.droppedAs(op);
-			if (droppedByPatch) {
-				return droppedByPatch;
-			}
+			this.checkpoint(op);
 		}
 		// An observer: a throw is reported, and the operation goes on.
-		return this.observeFor(op, () =>
-			this.events.onSubmit?.(stepId, this.state.data),
-		);
+		this.observeFor(op, () => this.events.onSubmit?.(stepId, this.state.data));
 	}
 
 	/**
@@ -4020,11 +3975,6 @@ export class WizardMachine<T extends WizardData> {
 		if (op.validation && !this.isSuperseded(op)) {
 			op.validation.dataRevision = this.dataRevision;
 		}
-	}
-
-	/** `droppedAs(op)` as a yes or no, for the code that only has to stop. */
-	private isDropped(op: Operation): boolean {
-		return this.droppedAs(op) !== undefined;
 	}
 
 	/**
@@ -4439,22 +4389,17 @@ export class WizardMachine<T extends WizardData> {
 	}
 
 	/**
-	 * The same rule for a listener that an operation calls before its commit:
-	 * the outcome the operation is dropped with (the listener, or the report
-	 * of its failure, ended the session or wrote the data), or `undefined`
-	 * when it goes on.
+	 * The same rule for a listener that an operation calls before its commit,
+	 * with a checkpoint after the listener and after the report of its
+	 * failure: either may end the session or write the data.
 	 */
-	private observeFor(
-		op: Operation,
-		call: () => void,
-	): OperationOutcome | undefined {
+	private observeFor(op: Operation, call: () => void): void {
 		const failure = this.callObserver(call);
-		const dropped = this.droppedAs(op);
-		if (dropped || !failure) {
-			return dropped;
+		this.checkpoint(op);
+		if (failure) {
+			this.handleError(failure.error, this.phaseOf(op));
+			this.checkpoint(op);
 		}
-		this.handleError(failure.error, this.phaseOf(op));
-		return this.droppedAs(op);
 	}
 
 	/** The phase an operation's failures are reported with. */
@@ -5155,9 +5100,10 @@ export class WizardMachine<T extends WizardData> {
 	 * (`WizardNavigationError`, reason `"busy"`).
 	 *
 	 * `body` gets the operation, checks it as `Operation` says and returns
-	 * its outcome. An operation whose move or completion has been announced
-	 * (`op.announced`) is `"done"`; otherwise, whatever it returns, an
-	 * operation whose session has ended by the time it returns is
+	 * its outcome. One that is dropped ends at its next `checkpoint(op)` and
+	 * resolves why (`droppedAs(op)`). An operation whose move or completion
+	 * has been announced (`op.announced`) is `"done"`; otherwise, whatever it
+	 * returns, an operation whose session has ended by the time it returns is
 	 * `"superseded"`.
 	 *
 	 * An error it throws is reported once (phase `"submit"` for a submit,
@@ -5194,6 +5140,11 @@ export class WizardMachine<T extends WizardData> {
 			}
 			return this.isSuperseded(op) ? "superseded" : outcome;
 		} catch (error) {
+			// Its own checkpoint ended it. Dropped for good: the fallback is
+			// for the type.
+			if (error === OPERATION_DROPPED) {
+				return this.droppedAs(op) ?? "superseded";
+			}
 			// A move or a completion that has been announced is done, whatever
 			// failed afterwards (the observers are isolated; this is the
 			// backstop): reported while its session lasts, never rethrown.

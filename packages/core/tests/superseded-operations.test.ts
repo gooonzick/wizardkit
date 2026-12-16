@@ -582,3 +582,73 @@ describe("a superseded operation whose request fails late (FINDING-22)", () => {
 		expect(events.onError).not.toHaveBeenCalled();
 	});
 });
+
+/**
+ * The load of a lazy step answers, and the session ends in one of the
+ * microtasks between that answer and the validator of the operation that
+ * waited for it. Every distance is tried: the operation looked only inside
+ * the load, so a session that ended while the operation was being resumed
+ * had its validator called all the same.
+ */
+describe("a session that ends while an operation resumes from a lazy load", () => {
+	const OPERATIONS = {
+		"goNext()": (m: WizardMachine<FlowData>) => m.goNext(),
+		"submit()": (m: WizardMachine<FlowData>) => m.submit(),
+		"goTo()": (m: WizardMachine<FlowData>) => m.goTo("a"),
+	};
+	const ENDINGS = {
+		"destroy()": (m: WizardMachine<FlowData>) => void m.destroy(),
+		"reset()": (m: WizardMachine<FlowData>) => m.reset(),
+	};
+
+	for (const [operation, start] of Object.entries(OPERATIONS)) {
+		for (const [ending, end] of Object.entries(ENDINGS)) {
+			it(`${operation}: no validator is called after ${ending}`, async () => {
+				for (let distance = 0; distance < 15; distance++) {
+					let answer = () => {};
+					const answered = new Promise<void>((resolve) => {
+						answer = resolve;
+					});
+					let ended = false;
+					let lateCalls = 0;
+					const validate = () => {
+						lateCalls += ended ? 1 : 0;
+						return { valid: true };
+					};
+					const definition: WizardDefinition<FlowData> = {
+						id: "resume",
+						initialStepId: "a",
+						steps: {
+							// Validated too: the step a reset() goes back to.
+							a: { id: "a", validate, next: { type: "static", to: "b" } },
+							b: {
+								id: "b",
+								load: async () => {
+									await answered;
+									return { validate };
+								},
+							},
+						},
+					};
+					const machine = new WizardMachine(definition, {}, { name: "" });
+					// On `b`, and its chunk not asked for yet.
+					await machine.goTo("b", { skipLifecycle: true });
+
+					const outcome = start(machine);
+					await tick();
+					answer();
+					for (let i = 0; i < distance; i++) {
+						await null;
+					}
+					// (Late distances end it after the operation is done.)
+					ended = true;
+					end(machine);
+					await outcome;
+					await tick();
+
+					expect(lateCalls, `${distance} microtasks`).toBe(0);
+				}
+			});
+		}
+	}
+});
