@@ -53,6 +53,11 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      # Last before a publish: nothing after the build may have rewritten the
+      # declarations in dist (a `tsc --build` that emits there would).
+      - name: Check published declarations
+        run: pnpm check:declarations
+
       # changesets/action v1 (compatible with @changesets/cli v2; v2 of the action
       # requires CLI v3). With NPM_TOKEN unset and OIDC available it skips writing
       # an .npmrc and npm uses trusted publishing.

@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import dts from "vite-plugin-dts";
+import { withRelativeExtensions } from "../../scripts/dts-extensions.mjs";
 
 export default defineConfig({
 	// NOTE: `vite-plugin-solid` is deliberately NOT used here. `src/` contains no
@@ -10,6 +11,7 @@ export default defineConfig({
 			include: ["src"],
 			exclude: ["tests"],
 			tsconfigPath: "./tsconfig.build.json",
+			beforeWriteFile: withRelativeExtensions(import.meta.dirname),
 		}),
 	],
 	build: {
