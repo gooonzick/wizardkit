@@ -1,5 +1,27 @@
 # @wizardkit/svelte
 
+## 2.0.1
+
+### Patch Changes
+
+- ca7b546: `combineValidators()` no longer causes an unhandled promise rejection when one validator throws synchronously and one before it rejects.
+
+  The combined validator rejected with the thrown error, as it still does, but nothing handled the rejection of the other validator. In Node that ends the process by default; in a browser it was reported as an uncaught error. A validator that throws synchronously now also no longer keeps the validators after it from running, the same as one that rejects.
+
+- 33ee695: A lazy first step that the user left and came back to with `goTo(id, { skipLifecycle: true })` is left by one rule, whether its first load has arrived by then or not.
+
+  The next move away from it awaits the load and runs the step's `onLeave` (and `events.onStepLeave`), as for every lazy step that was arrived at with `skipLifecycle`. Until now that depended on timing: while the very first load was still in flight the move did not wait and skipped both, as if the user had never left the step. Nothing changes for a first step that was not left before, or that was come back to in any other way.
+
+- 4915c9d: An operation that waited for the load of a lazy step no longer calls the step's validator when the session ended while it was being resumed.
+
+  `goNext()`, `submit()` and `goTo()` load the current step first when it is lazy, and then validate it. A `destroy()`, `reset()`, `cancel()` or `restore()` that landed in the microtask between the end of the load and the resumption of the operation went unnoticed there: the validator was called once more, on a destroyed wizard or with the data of the new session. The operation resolved `"superseded"` and wrote nothing, as it should; now it also calls nothing. Nothing to change in your code.
+
+- Updated dependencies [ca7b546]
+- Updated dependencies [33ee695]
+- Updated dependencies [4915c9d]
+  - @wizardkit/core@2.0.1
+  - @wizardkit/state@2.0.1
+
 ## 2.0.0
 
 ### Major Changes
