@@ -93,7 +93,8 @@ class ErrorMessages {
 /**
  * Creates a validator that combines multiple validators: valid when all of
  * them are. The validators run side by side, and the errors of the ones that
- * fail are merged.
+ * fail are merged. When a validator throws or rejects, the combined validator
+ * rejects with that error; the other validators still run.
  *
  * **Several messages under one key are all kept**: two validators that report
  * an error under the same key (two form-level rules made with
@@ -106,7 +107,12 @@ export function combineValidators<T>(
 	...validators: Validator<T>[]
 ): Validator<T> {
 	return async (data: T, ctx: WizardContext): Promise<ValidationResult> => {
-		const results = await Promise.all(validators.map((v) => v(data, ctx)));
+		// `async` turns a synchronous throw into a rejection. Thrown out of the
+		// `map` it would leave the promises of the validators before it without
+		// a handler, and one that rejects would be an unhandled rejection.
+		const results = await Promise.all(
+			validators.map(async (validate) => validate(data, ctx)),
+		);
 
 		const messages = new ErrorMessages();
 		for (const result of results) {
