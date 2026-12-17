@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
 	combineValidators,
 	createStandardSchemaValidator,
@@ -7,6 +7,7 @@ import {
 	requiredFields,
 } from "../src/machine/validators";
 import type { Validator } from "../src/types/step";
+import { unhandledRejectionsDuring } from "./operation-fixtures";
 
 describe("requiredFields", () => {
 	test("should validate required fields are present", async () => {
@@ -77,6 +78,26 @@ describe("combineValidators", () => {
 		expect(result.valid).toBe(false);
 		expect(result.errors).toHaveProperty("email");
 		expect(result.errors).toHaveProperty("length");
+	});
+
+	test("a validator that throws leaves no rejection of another one unhandled", async () => {
+		const rejects: Validator<unknown> = async () => {
+			await Promise.resolve();
+			throw new Error("rejected");
+		};
+		const throws: Validator<unknown> = () => {
+			throw new Error("thrown");
+		};
+		const after = vi.fn<Validator<unknown>>(() => ({ valid: true }));
+
+		const unhandled = await unhandledRejectionsDuring(async () => {
+			await expect(
+				combineValidators(rejects, throws, after)({}, {}),
+			).rejects.toThrow("thrown");
+		});
+
+		expect(unhandled).toEqual([]);
+		expect(after).toHaveBeenCalledTimes(1);
 	});
 });
 

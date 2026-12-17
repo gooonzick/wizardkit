@@ -277,7 +277,7 @@ type Validator<T> = (
 
 #### `combineValidators(...validators)`
 
-Combine multiple validators (all must pass). They run side by side, and the errors of the ones that fail are merged.
+Combine multiple validators (all must pass). They run side by side, and the errors of the ones that fail are merged. When a validator throws or rejects, the combined validator rejects with that error; the other validators still run.
 
 ```ts
 const combined = combineValidators(
