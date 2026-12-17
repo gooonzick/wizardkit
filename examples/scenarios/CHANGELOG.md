@@ -1,5 +1,14 @@
 # @wizardkit/example-scenarios
 
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [ca7b546]
+- Updated dependencies [33ee695]
+- Updated dependencies [4915c9d]
+  - @wizardkit/core@2.0.1
+
 ## 0.0.1
 
 ### Patch Changes

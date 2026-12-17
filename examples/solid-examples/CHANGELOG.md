@@ -1,5 +1,16 @@
 # @wizardkit/solid-example
 
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [ca7b546]
+- Updated dependencies [33ee695]
+- Updated dependencies [4915c9d]
+  - @wizardkit/core@2.0.1
+  - @wizardkit/solid@2.0.1
+  - @wizardkit/example-scenarios@0.0.2
+
 ## 0.0.9
 
 ### Patch Changes
