@@ -296,12 +296,36 @@ interface MoveRecord<T> {
 	readonly state: InternalState<T>;
 	readonly history: StepId[];
 	readonly targetWasVisited: boolean;
-	readonly pendingInitialEntryGen: number | undefined;
 	readonly errorMarks: Map<StepId, StepStatus>;
-	/** The entry of the first step that was pending (`initialEntry`). */
-	readonly initialEntry: object | undefined;
-	/** `enteringGen` (`snapshot.isEntering`) of before the commit. */
-	readonly enteringGen: number | undefined;
+	/** The entry of the first step, which the commit took away. */
+	readonly initialEntry: InitialEntry | undefined;
+}
+
+/**
+ * The entry of the first step that a session begins with (the rules are on
+ * `initializeFirstStep()`): one object for everything the machine knows of
+ * it, and its identity. `WizardMachine.initialEntry` refers to it while the
+ * wizard is on the step this entry is about; a committed move takes the
+ * reference away, a move that is taken back puts it back, and the end of the
+ * session drops it. Nobody but the entry itself and its replay changes it.
+ */
+interface InitialEntry {
+	/** The session (`generation`) it began in. */
+	readonly generation: number;
+	/** `snapshot.isEntering`: the entry has not ended yet. */
+	isEntering: boolean;
+	/**
+	 * WIZ-013: why the step has not been entered, for a lazy first step:
+	 *
+	 * - `"loading"`: its load is in flight;
+	 * - `"load-failed"`: its load failed and the entry was skipped, until it
+	 *   is replayed (`replayInitialEntry()`).
+	 *
+	 * A step that has not been entered is left without its `onLeave` and
+	 * `onStepLeave`. Only `"load-failed"` can be replayed, so a `validate()`
+	 * during the load cannot cause a double entry.
+	 */
+	unentered?: "loading" | "load-failed";
 }
 
 /**
@@ -658,40 +682,17 @@ export class WizardMachine<T extends WizardData> {
 	 */
 	private loadingStep = false;
 	/**
-	 * The generation whose entry of the initial step is pending
-	 * (`snapshot.isEntering`, FINDING-4): set when a session begins with that
-	 * entry, cleared when the entry ends (`endEntering()`) or the step is
-	 * left. Kept outside `_state`, like `loadingStep`, and read against the
-	 * generation: a session that ends makes it stale.
-	 */
-	private enteringGen: number | undefined;
-	/**
-	 * WIZ-013: the generation whose initial step was NOT entered because its
-	 * load failed, until the entry is replayed or the step is left (see
-	 * `initializeFirstStep()`). A new generation makes it stale.
-	 */
-	private pendingInitialEntryGen: number | undefined;
-	/**
-	 * WIZ-013: the generation whose lazy initial step's FIRST load is still
-	 * in flight: the step has not been entered yet either (see
-	 * `initializeFirstStep()`). Only `navigateToStep` reads it; it never
-	 * drives a replay, so a concurrent `validate()` cannot cause a double
-	 * entry.
-	 */
-	private initialLoadInFlightGen: number | undefined;
-	/**
 	 * The move whose target is being entered, while it can still be taken
 	 * back (see `serialize()`). Dropped by the end of the entry, and by a
 	 * `reset()` or a `restore()`, which replace the state.
 	 */
 	private provisionalMove: ProvisionalMove<T> | undefined;
 	/**
-	 * The entry of the first step that is running, by identity: taken away
-	 * by a committed move and given back by a move that is taken back (see
-	 * `initializeFirstStep()`). A replayed entry (`replayInitialEntry()`)
-	 * goes by the same identity.
+	 * The entry of the first step, while the wizard is on the step this
+	 * session began on and has not left it (see `InitialEntry`). It stays
+	 * here when it has ended. Kept outside `_state`, like `loadingStep`.
 	 */
-	private initialEntry: object | undefined;
+	private initialEntry: InitialEntry | undefined;
 	/**
 	 * @param plugins Optional plugins to register at construction time.
 	 *   Each plugin's `onInit` is dispatched fire-and-forget and may run
@@ -779,7 +780,7 @@ export class WizardMachine<T extends WizardData> {
 		}
 
 		// Fire onStepEnter for initial step (async, non-blocking)
-		this.initializeFirstStep();
+		this.initializeFirstStep(this.beginInitialEntry());
 
 		// WIZ-007: fire onInit for constructor plugins (fire-and-forget) right
 		// after initial state seeding.
@@ -872,29 +873,40 @@ export class WizardMachine<T extends WizardData> {
 	 * failure is reported (phase "load"), `onEnter` / `onStepEnter` are
 	 * skipped, and the guard refresh and the state change still follow. The
 	 * skipped entry is remembered for this generation
-	 * (`pendingInitialEntryGen`) and replayed once (`replayInitialEntry()`)
+	 * (`unentered`) and replayed once (`replayInitialEntry()`)
 	 * when the step is next validated (`validate()` / `canSubmit()`, or the
 	 * validation of `goNext()` / `goTo()` / `submit()`) while the wizard is
 	 * still on it. Lifecycle hooks of a step run only if the step was
 	 * entered: leaving it without validation, or while its first load is in
-	 * flight (`initialLoadInFlightGen`), skips its load and its `onLeave` /
+	 * flight (`unentered` again), skips its load and its `onLeave` /
 	 * `onStepLeave` and never enters it (see `navigateToStep`). When the
 	 * user navigated away during the load, the step is neither entered nor
 	 * reported as failed.
 	 */
-	private initializeFirstStep(): void {
-		const gen = this.generation;
-		// `snapshot.isEntering` is on until this entry ends, when it has
-		// something to wait for. A reset() has set it already, before its own
-		// state change.
-		if (this.entryWillWait()) {
-			this.enteringGen = gen;
-		}
-		const entry = {};
-		this.initialEntry = entry;
-		void this.driveEntry(this.firstStepEntry(gen, entry), () =>
-			this.entryTurn(gen, entry),
+	private initializeFirstStep(entry: InitialEntry): void {
+		void this.driveEntry(this.firstStepEntry(entry), () =>
+			this.entryTurn(entry),
 		);
+	}
+
+	/**
+	 * Puts the entry a session begins with in place. `snapshot.isEntering` is
+	 * on from here until the entry ends, when it has something to wait for: a
+	 * lazy load, an `onEnter`, or the refresh of function guards. Apart from
+	 * `initializeFirstStep()`, because the state change of a `reset()` already
+	 * shows the flag and comes before the entry runs.
+	 */
+	private beginInitialEntry(): InitialEntry {
+		const initialStepId = this.definition.initialStepId;
+		const entry: InitialEntry = {
+			generation: this.generation,
+			isEntering:
+				this.hasFunctionGuards ||
+				this.needsLoad(initialStepId) ||
+				this.resolvedStep(initialStepId).onEnter !== undefined,
+		};
+		this.initialEntry = entry;
+		return entry;
 	}
 
 	/**
@@ -942,19 +954,21 @@ export class WizardMachine<T extends WizardData> {
 	}
 
 	/**
-	 * The gate of the entry `entry` of session `gen` (`initializeFirstStep()`):
-	 * `true` while it may go on, `false` once it is over, and a promise when a
-	 * move that took it away can still be taken back (released when that move
-	 * is decided, or the session ends: `releaseEntryWaiters()`).
+	 * The gate of an entry (`initializeFirstStep()`): `true` while it may go
+	 * on, that is, while it is the wizard's entry; `false` once it is over;
+	 * and a promise when a move that took it away can still be taken back
+	 * (released when that move is decided, or the session ends:
+	 * `releaseEntryWaiters()`).
 	 */
-	private entryTurn(gen: number, entry: object): boolean | Promise<void> {
-		if (this.ownsEntry(gen, entry)) {
+	private entryTurn(entry: InitialEntry): boolean | Promise<void> {
+		if (this.initialEntry === entry) {
 			return true;
 		}
 		const provisional = this.provisionalMove;
+		// The record of a provisional move outlives the session (a `cancel()`
+		// whose handler is pending), the entry in it does not.
 		if (
-			this.generation !== gen ||
-			this.isDestroyed ||
+			entry.generation !== this.generation ||
 			provisional?.before.initialEntry !== entry
 		) {
 			return false;
@@ -964,15 +978,6 @@ export class WizardMachine<T extends WizardData> {
 		});
 	}
 
-	/** Whether the entry `entry` of session `gen` is the wizard's entry now. */
-	private ownsEntry(gen: number, entry: object): boolean {
-		return (
-			this.generation === gen &&
-			!this.isDestroyed &&
-			this.initialEntry === entry
-		);
-	}
-
 	/**
 	 * The steps of the entry of the first step, for `driveEntry()` (what a
 	 * `yield` hands over: see `EntryStep`). The code after a `yield` runs only
@@ -980,33 +985,25 @@ export class WizardMachine<T extends WizardData> {
 	 * back as its value, or is thrown there. However the entry ends, its
 	 * `isEntering` ends with it (`finally`).
 	 */
-	private *firstStepEntry(gen: number, entry: object): EntryBody {
+	private *firstStepEntry(entry: InitialEntry): EntryBody {
 		try {
-			yield* this.firstStepEntrySteps(gen, entry);
+			yield* this.firstStepEntrySteps(entry);
 		} finally {
-			this.endEntering(gen);
+			entry.isEntering = false;
 		}
 	}
 
-	private *firstStepEntrySteps(gen: number, entry: object): EntryBody {
+	private *firstStepEntrySteps(entry: InitialEntry): EntryBody {
 		const initialStepId = this.definition.initialStepId;
 		// WIZ-013: load a lazy initial step first. A failed load skips the
 		// entry and leaves it pending (see `initializeFirstStep()`); the guard
 		// refresh and the state change below still run.
-		const left = () =>
-			!this.ownsEntry(gen, entry) || this.state.currentStepId !== initialStepId;
-		let entered = true;
+		const left = () => this.initialEntry !== entry;
 		while (this.needsLoad(initialStepId)) {
-			this.initialLoadInFlightGen = gen;
-			let prepared: PrepareResult;
-			try {
-				prepared = (yield () =>
-					this.prepareSteps([initialStepId], [], left, false)) as PrepareResult;
-			} finally {
-				if (this.initialLoadInFlightGen === gen) {
-					this.initialLoadInFlightGen = undefined;
-				}
-			}
+			entry.unentered = "loading";
+			const prepared = (yield () =>
+				this.prepareSteps([initialStepId], [], left, false)) as PrepareResult;
+			entry.unentered = undefined;
 			if (prepared.status === "stale") {
 				// The wizard left the step while it loaded, and the move has been
 				// taken back since (the gate let the entry go on): the step is
@@ -1015,19 +1012,18 @@ export class WizardMachine<T extends WizardData> {
 				continue;
 			}
 			if (prepared.status === "failed") {
-				entered = false;
-				this.pendingInitialEntryGen = gen;
+				entry.unentered = "load-failed";
 			}
 			break;
 		}
 
-		if (entered) {
+		if (!entry.unentered) {
 			try {
 				yield* this.enterHookWaits(this.resolvedStep(initialStepId));
 			} catch (error) {
 				// The entry has ended, failed: the flag goes off with a state
 				// change of its own, before the error is reported.
-				this.endEntering(gen);
+				entry.isEntering = false;
 				this.notifyStateChange();
 				yield;
 				this.handleError(error, "lifecycle");
@@ -1045,9 +1041,9 @@ export class WizardMachine<T extends WizardData> {
 			for (;;) {
 				let lost = false;
 				const refresh = (yield () =>
-					this.refreshGuardStatuses(
-						() => (lost ||= !this.ownsEntry(gen, entry)),
-					)) as GuardRefresh | undefined;
+					this.refreshGuardStatuses(() => (lost ||= left()))) as
+					| GuardRefresh
+					| undefined;
 				if (!lost) {
 					guardRefresh = refresh;
 					break;
@@ -1057,7 +1053,7 @@ export class WizardMachine<T extends WizardData> {
 		// FIX 7: emit a state change after the awaited onEnter so async onEnter
 		// side effects reach subscribers (harmless when there are none yet).
 		// It is the state change that ends the entry: `isEntering` is off.
-		this.endEntering(gen);
+		entry.isEntering = false;
 		this.notifyStateChange();
 		if (guardRefresh?.failure) {
 			yield;
@@ -1103,39 +1099,6 @@ export class WizardMachine<T extends WizardData> {
 			yield;
 		}
 		this.debug(`Entered initial step: ${stepId}`);
-	}
-
-	/**
-	 * Whether the entry of the initial step has something to wait for (a
-	 * lazy load, an `onEnter`, or the refresh of function guards): only then
-	 * is `isEntering` turned on for it.
-	 */
-	private entryWillWait(): boolean {
-		const initialStepId = this.definition.initialStepId;
-		return (
-			this.hasFunctionGuards ||
-			this.needsLoad(initialStepId) ||
-			this.resolvedStep(initialStepId).onEnter !== undefined
-		);
-	}
-
-	/** Ends the entry of `gen` (`snapshot.isEntering`), if it is still pending. */
-	private endEntering(gen: number): void {
-		if (this.enteringGen === gen) {
-			this.enteringGen = undefined;
-		}
-	}
-
-	/**
-	 * `snapshot.isEntering`: the entry of the initial step that began this
-	 * session is pending, the wizard is still on that step, and alive.
-	 */
-	private isEnteringInitialStep(): boolean {
-		return (
-			this.enteringGen === this.generation &&
-			!this.isDestroyed &&
-			this.state.currentStepId === this.definition.initialStepId
-		);
 	}
 
 	/**
@@ -1185,7 +1148,7 @@ export class WizardMachine<T extends WizardData> {
 		const snapshot = {
 			...this.state,
 			isLoadingStep: this.loadingStep,
-			isEntering: this.isEnteringInitialStep(),
+			isEntering: this.initialEntry?.isEntering ?? false,
 			progress: this.computeProgress(),
 		};
 		// FIX 8: shallow-freeze the snapshot and its stepStatuses to prevent
@@ -3028,7 +2991,7 @@ export class WizardMachine<T extends WizardData> {
 			// changed is not reported, it belongs to a move that is not made.
 			const prep = this.prepareSteps(
 				[stepId],
-				this.isLeavingUnenteredInitialStep() ? [] : [this.state.currentStepId],
+				this.initialEntry?.unentered ? [] : [this.state.currentStepId],
 				() => this.isDropped(op),
 				false,
 			);
@@ -3074,7 +3037,7 @@ export class WizardMachine<T extends WizardData> {
 			// pending initial entry meanwhile. A replay that is still running
 			// does not hold the move back, as an entry made by the constructor
 			// does not (FINDING-88).
-			if (!this.isLeavingUnenteredInitialStep()) {
+			if (!this.initialEntry?.unentered) {
 				// WIZ-013: read the departing step's definition only now — a
 				// concurrent load (e.g. validate() + replay during beforeTransition)
 				// may have replaced the skeleton with the merged definition. The
@@ -3103,10 +3066,8 @@ export class WizardMachine<T extends WizardData> {
 						state: this.state,
 						history: [...this.stepHistory],
 						targetWasVisited: this.visitedSteps.has(stepId),
-						pendingInitialEntryGen: this.pendingInitialEntryGen,
 						errorMarks: new Map(this.errorMarks),
 						initialEntry: this.initialEntry,
-						enteringGen: this.enteringGen,
 					}
 				: undefined;
 
@@ -3116,10 +3077,10 @@ export class WizardMachine<T extends WizardData> {
 		// No user code runs between here and the state write below.
 		op.committed = "move";
 		this.validationRun++;
-		// The step is left: an entry of the first step that is still pending
-		// is over, and `isEntering` goes off with this move (FINDING-63).
+		// The step is left: an entry of the first step that is still pending is
+		// over, `isEntering` goes off with this move (FINDING-63), and an entry
+		// that a failed load skipped is not replayed any more (WIZ-013).
 		this.initialEntry = undefined;
-		this.enteringGen = undefined;
 
 		// Update history stack (commit AFTER the veto/stale checks above).
 		if (popHistory > 0) {
@@ -3156,9 +3117,6 @@ export class WizardMachine<T extends WizardData> {
 				[stepId]: targetStatus,
 			},
 		};
-		// WIZ-013: leaving the initial step discards its pending (skipped) entry.
-		this.pendingInitialEntryGen = undefined;
-
 		this.visitedSteps.add(stepId);
 
 		let enterFailure: { error: unknown } | undefined;
@@ -3269,8 +3227,8 @@ export class WizardMachine<T extends WizardData> {
 	/**
 	 * Takes back the commit of a move whose target failed to enter (see
 	 * `navigateToStep`): the state of before the commit with the data as it
-	 * is now, the history, the visited list, the pending entry of the initial
-	 * step and the `"error"` marks of `validateAll()`. A validation of the
+	 * is now, the history, the visited list, the entry of the initial step and
+	 * the `"error"` marks of `validateAll()`. A validation of the
 	 * target that is still in flight is overtaken (`validationRun`), so it
 	 * cannot write its verdict onto the step the wizard is back on.
 	 */
@@ -3280,9 +3238,7 @@ export class WizardMachine<T extends WizardData> {
 		if (!before.targetWasVisited) {
 			this.visitedSteps.delete(stepId);
 		}
-		this.pendingInitialEntryGen = before.pendingInitialEntryGen;
 		this.initialEntry = before.initialEntry;
-		this.enteringGen = before.enteringGen;
 		this.state = { ...before.state, data: this.state.data };
 		this.errorMarks = before.errorMarks;
 	}
@@ -3531,10 +3487,8 @@ export class WizardMachine<T extends WizardData> {
 
 		const initialStepId = this.definition.initialStepId;
 		// The state change of this reset already says that the first step is
-		// being entered (`isEntering`); `initializeFirstStep()` ends it.
-		if (this.entryWillWait()) {
-			this.enteringGen = gen;
-		}
+		// being entered (`isEntering`); `initializeFirstStep()` runs the entry.
+		const entry = this.beginInitialEntry();
 		this.installState(
 			{
 				currentStepId: initialStepId,
@@ -3566,7 +3520,7 @@ export class WizardMachine<T extends WizardData> {
 		this.debug(`Wizard reset to initial step: ${initialStepId}`);
 
 		// Re-fire onEnter for the initial step (fire-and-forget, mirrors constructor).
-		this.initializeFirstStep();
+		this.initializeFirstStep(entry);
 	}
 
 	/**
@@ -3856,6 +3810,7 @@ export class WizardMachine<T extends WizardData> {
 	private supersedeOperations(): void {
 		this.generation++;
 		this.activeOperation = undefined;
+		this.initialEntry = undefined;
 		// An entry of the first step that waits for a move to be decided is
 		// over with its session; a cancel that is still pending does not keep
 		// it waiting (FINDING-78). The provisional record itself stays until
@@ -4143,8 +4098,8 @@ export class WizardMachine<T extends WizardData> {
 	 *   skeleton's hooks are used);
 	 * - with `replayPendingEntry` (opt-in: only validation, which "uses" the
 	 *   step, passes true), a pending entry of the initial step
-	 *   (`isInitialEntryPending`: the step is among the prepared ids and
-	 *   loaded now, by this call or an earlier background load) is replayed
+	 *   (`skippedInitialEntry`: the step is among the prepared ids and loaded
+	 *   now, by this call or an earlier background load) is replayed
 	 *   once, see `replayInitialEntry`, before `ready` is returned.
 	 */
 	private prepareSteps(
@@ -4163,7 +4118,7 @@ export class WizardMachine<T extends WizardData> {
 		const toLoad = ids.filter((id) => this.needsLoad(id));
 		if (
 			toLoad.length === 0 &&
-			!(replayPendingEntry && this.isInitialEntryPending(ids))
+			!(replayPendingEntry && this.skippedInitialEntry(ids))
 		) {
 			return PREPARE_READY;
 		}
@@ -4217,8 +4172,9 @@ export class WizardMachine<T extends WizardData> {
 		// Replay the pending entry of the initial step (opt-in) before the step
 		// is used. Only the operation that starts the replay waits for it: one
 		// that finds it running goes on next to it (FINDING-88).
-		if (replayPendingEntry && this.isInitialEntryPending(ids)) {
-			await this.replayInitialEntry();
+		const skipped = replayPendingEntry && this.skippedInitialEntry(ids);
+		if (skipped) {
+			await this.replayInitialEntry(skipped);
 			if (isStale()) {
 				return { status: "stale" };
 			}
@@ -4227,43 +4183,18 @@ export class WizardMachine<T extends WizardData> {
 	}
 
 	/**
-	 * WIZ-013: true when the wizard is on the initial step and that step has
-	 * not been entered: its entry was skipped by a failed load in this
-	 * generation and not replayed yet (whether or not it is loaded by now).
-	 * Synchronous.
+	 * WIZ-013: the entry of the initial step, when a failed load skipped it
+	 * and it can be replayed: it was not replayed yet, the wizard has not
+	 * left the step, `ids` includes it, and it is loaded now. Synchronous.
 	 */
-	private isInitialStepUnentered(): boolean {
-		return (
-			this.pendingInitialEntryGen === this.generation &&
-			this.state.currentStepId === this.definition.initialStepId
-		);
-	}
-
-	/**
-	 * WIZ-013: navigation's "not entered" check for the step being left: the
-	 * initial step is unentered (pending entry, see `isInitialStepUnentered`)
-	 * or its first load is still in flight in this generation. Never used for
-	 * replay. Synchronous.
-	 */
-	private isLeavingUnenteredInitialStep(): boolean {
-		return (
-			this.isInitialStepUnentered() ||
-			(this.initialLoadInFlightGen === this.generation &&
-				this.state.currentStepId === this.definition.initialStepId)
-		);
-	}
-
-	/**
-	 * WIZ-013: true when the initial step's entry is ready to be replayed: the
-	 * step is unentered (see `isInitialStepUnentered`), `ids` includes it, and
-	 * it is loaded now. Synchronous.
-	 */
-	private isInitialEntryPending(ids: StepId[]): boolean {
-		if (!this.isInitialStepUnentered()) {
-			return false;
-		}
+	private skippedInitialEntry(ids: StepId[]): InitialEntry | undefined {
+		const entry = this.initialEntry;
 		const initialStepId = this.definition.initialStepId;
-		return ids.includes(initialStepId) && !this.needsLoad(initialStepId);
+		return entry?.unentered === "load-failed" &&
+			ids.includes(initialStepId) &&
+			!this.needsLoad(initialStepId)
+			? entry
+			: undefined;
 	}
 
 	/**
@@ -4281,15 +4212,12 @@ export class WizardMachine<T extends WizardData> {
 	 * by the constructor, so a hook may await an operation it starts
 	 * (FINDING-88).
 	 */
-	private replayInitialEntry(): Promise<void> {
-		this.pendingInitialEntryGen = undefined;
-		const gen = this.generation;
-		this.initialEntry ??= {};
-		const entry = this.initialEntry;
+	private replayInitialEntry(entry: InitialEntry): Promise<void> {
+		entry.unentered = undefined;
 		return new Promise<void>((ended) => {
 			void this.driveEntry(
 				this.replayedEntry(this.definition.initialStepId, ended),
-				() => this.entryTurn(gen, entry),
+				() => this.entryTurn(entry),
 			);
 		});
 	}
